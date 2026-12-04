@@ -1,3 +1,4 @@
+use crate::cmux;
 use crate::index::{discover_and_sort_files, index_files, IndexProgress, IndexState, SessionIndex};
 use crate::live::{self, LiveMap};
 use crate::parser;
@@ -10,7 +11,7 @@ use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Interval between background scans of `~/.claude/sessions/`.
+/// Interval between background scans for live sessions.
 const LIVE_REFRESH: Duration = Duration::from_secs(3);
 
 /// Debounce delay for search (avoid searching on every keystroke during fast typing/paste)
@@ -88,7 +89,8 @@ pub struct App {
     last_input: Instant,
     /// Error from indexing thread (shown on exit)
     pub index_error: Option<String>,
-    /// Map of live (running) Claude Code sessions: session_id -> status.
+    /// Map of live (running) sessions: session_id -> status. Covers Claude
+    /// Code sessions anywhere and any session open in a cmux tab.
     /// Updated in the background every few seconds.
     pub live_sessions: Arc<RwLock<LiveMap>>,
 }
@@ -123,16 +125,20 @@ impl App {
             background_index(index_path_clone, state_path, tx);
         });
 
-        // Live session detection: prime synchronously (cheap — at most a few
-        // small JSON files), then refresh in the background.
+        // Live session detection: prime synchronously from Claude Code's own
+        // files (cheap — at most a few small JSON files), then refresh in the
+        // background, adding sessions open in cmux tabs (needs a subprocess).
         let live_sessions = Arc::new(RwLock::new(live::scan_live_sessions()));
         let live_clone = Arc::clone(&live_sessions);
         thread::spawn(move || loop {
-            thread::sleep(LIVE_REFRESH);
-            let next = live::scan_live_sessions();
+            let mut next = live::scan_live_sessions();
+            for (session_id, tab) in cmux::open_tabs() {
+                next.entry(session_id).or_insert(tab.status);
+            }
             if let Ok(mut guard) = live_clone.write() {
                 *guard = next;
             }
+            thread::sleep(LIVE_REFRESH);
         });
 
         let initial_cursor = initial_query.chars().count();

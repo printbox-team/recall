@@ -1,7 +1,7 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
-use recall::{app::App, session, session::SessionSource, tui, ui};
+use recall::{app::App, cmux, session, session::SessionSource, tui, ui};
 use std::time::Duration;
 
 mod cli;
@@ -170,7 +170,12 @@ fn run_tui(initial_query: String) -> Result<()> {
 
     // Handle post-exit actions
     if let Some(session) = app.should_resume {
-        resume_session(&session)?;
+        match cmux::open_tabs().remove(&session.id) {
+            Some(tab) if cmux::focus(&tab) => {
+                println!("Session is open in another cmux tab — switched to it.");
+            }
+            _ => resume_session(&session)?,
+        }
     } else if let Some(session_id) = app.should_copy {
         copy_to_clipboard(&session_id)?;
         println!("Copied session ID: {}", session_id);

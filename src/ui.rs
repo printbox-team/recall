@@ -228,12 +228,7 @@ fn render_results_list(frame: &mut Frame, app: &mut App, area: Rect) {
                 Style::default()
             };
 
-            // Live "● " prefix (only Claude Code reports running processes today).
-            let live_status = if result.session.source == SessionSource::ClaudeCode {
-                live_snapshot.get(&result.session.id).copied()
-            } else {
-                None
-            };
+            let live_status = live_snapshot.get(&result.session.id).copied();
 
             let mut header_spans: Vec<Span<'static>> = Vec::new();
             if let Some(status) = live_status {
