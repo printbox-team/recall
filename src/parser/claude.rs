@@ -144,11 +144,7 @@ impl SessionParser for ClaudeParser {
                     continue;
                 }
 
-                // Skip slash command expansions (internal Claude Code messages)
-                let trimmed = content.trim_start();
-                if trimmed.starts_with("<command-message>")
-                    || trimmed.starts_with("<command-name>")
-                {
+                if is_injected(&content) {
                     continue;
                 }
 
@@ -179,6 +175,21 @@ impl SessionParser for ClaudeParser {
             messages: join_consecutive_messages(messages),
         })
     }
+}
+
+/// Messages Claude Code writes into the user turn itself: slash command
+/// expansions, messages from teammates and other sessions, background task
+/// results, and output of local commands.
+fn is_injected(content: &str) -> bool {
+    const PREFIXES: [&str; 5] = [
+        "<command-message>",
+        "<command-name>",
+        "Another Claude session sent a message:",
+        "<task-notification>",
+        "<local-command-stdout>",
+    ];
+    let trimmed = content.trim_start();
+    PREFIXES.iter().any(|prefix| trimmed.starts_with(prefix))
 }
 
 /// Extract text content from Claude's message content field.
@@ -229,4 +240,28 @@ mod tests {
         assert_eq!(extract_content(&content), "Hello\nWorld");
     }
 
+    #[test]
+    fn test_parse_file_skips_messages_injected_into_user_turn() {
+        let lines = [
+            serde_json::json!({"type": "user", "message": {"role": "user", "content": "Why is colorland slow?"}}),
+            serde_json::json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Waiting for the nodes report."}]}}),
+            serde_json::json!({"type": "user", "message": {"role": "user", "content": "Another Claude session sent a message:\n<teammate-message teammate_id=\"lat-nodes\">\nn2d nodes are slower\n</teammate-message>"}}),
+            serde_json::json!({"type": "user", "message": {"role": "user", "content": "<task-notification>\n<status>completed</status>\n<result>Sentry report</result>\n</task-notification>"}}),
+            serde_json::json!({"type": "user", "message": {"role": "user", "content": "<local-command-stdout>Compacted</local-command-stdout>"}}),
+            serde_json::json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Half of the pods run on n2d."}]}}),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let body: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        std::fs::write(&path, body.join("\n")).unwrap();
+
+        let session = ClaudeParser::parse_file(&path).unwrap();
+
+        let roles: Vec<Role> = session.messages.iter().map(|m| m.role).collect();
+        assert_eq!(roles, vec![Role::User, Role::Assistant]);
+        assert_eq!(
+            session.messages[1].content,
+            "Waiting for the nodes report.\n\nHalf of the pods run on n2d."
+        );
+    }
 }
